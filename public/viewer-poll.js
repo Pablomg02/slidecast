@@ -2,8 +2,9 @@
 // it; a display (the projector: a viewer with presenter rights, controlling
 // or not) shows it, with its results once the presenter makes them public. The panel can be minimised to a button, and
 // opens again by itself when a new poll comes or one is shown again.
-import { t, el, icon } from './shell.js';
-import { createResults, letter, answers, gradesText } from './poll.js';
+import { t, lang, el, icon } from './shell.js';
+import { createResults, letter, answers, gradesText, isFree, solutionText, formatNumber, cleanAnswer, ANSWER_MAX } from './poll.js';
+import { parseNumber, textKey } from './answer-rules.js';
 
 const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
 
@@ -12,6 +13,7 @@ export function createViewerPoll(app, { display, badges }) {
   let poll = null; // participant: the shown poll; display: the shown run
   let mine = null; // participant: its answer, as the server has it
   let selection = []; // participant: what is ticked on this page
+  let draft = ''; // participant, number or text poll (0012): what is typed here
   let dirty = false; // ticked here, not confirmed by the server yet
   let pending = false; // sent, no answer from the server yet
   let error = null; // the last error about the poll, until the next action
@@ -37,10 +39,22 @@ export function createViewerPoll(app, { display, badges }) {
   const timeHint = el('p.poll-time-hint', { id: 'poll-time-hint', hidden: true }, t('pollChangeResets'));
   const scoreLine = el('p.poll-score', { id: 'poll-score', hidden: true });
   const options = el('div.poll-options');
+  // A number or text poll (0012): a box instead of the options.
+  const freeInput = el('input.poll-free-input', {
+    type: 'text', id: 'poll-free', maxLength: ANSWER_MAX, autocomplete: 'off', enterKeyHint: 'send',
+  });
+  // Nothing that rewrites what people type (el() skips false props).
+  freeInput.spellcheck = false;
+  freeInput.setAttribute('autocorrect', 'off');
+  freeInput.setAttribute('autocapitalize', 'off');
+  const freeHint = el('p.poll-free-hint', { id: 'poll-free-hint', hidden: true }, t('pollNumberHint'));
+  const readAs = el('p.poll-read-as', { id: 'poll-read-as', hidden: true, 'aria-live': 'polite' });
+  const freeBox = el('div.poll-free', { hidden: true },
+    el('label.poll-free-label', { htmlFor: 'poll-free' }, t('pollAnswerBox')), freeInput, freeHint, readAs);
   const sendBtn = el('button.primary.poll-send', { type: 'submit', id: 'poll-send' }, t('pollSend'));
   const status = el('p.poll-status', { id: 'poll-status', role: 'status' });
   const form = el('form.poll-form', {},
-    el('fieldset', { 'aria-labelledby': 'poll-question' }, options),
+    el('fieldset', { 'aria-labelledby': 'poll-question' }, options, freeBox),
     el('div.poll-actions', {}, sendBtn),
     status);
   const results = createResults();
@@ -51,7 +65,10 @@ export function createViewerPoll(app, { display, badges }) {
   const verdictText = el('span');
   const verdict = el('p.poll-verdict', { id: 'poll-verdict', hidden: true }, el('span.poll-verdict-icon'), verdictText);
   const grades = el('p.poll-grades', { id: 'poll-grades', hidden: true });
-  const resultsBox = el('div.poll-results-box', {}, closedNote, verdict, scoreLine, results.element, total, grades);
+  // A number or text poll: one's own answer and the right one, never bars (D6 of 0012).
+  const mineLine = el('p.poll-mine-free', { id: 'poll-mine-free', hidden: true });
+  const solutionLine = el('p.poll-solution', { id: 'poll-solution', hidden: true });
+  const resultsBox = el('div.poll-results-box', {}, closedNote, verdict, scoreLine, mineLine, solutionLine, results.element, total, grades);
   const body = el('div.poll-body', {}, contestLine, question, display ? null : timeHint, display ? null : form, resultsBox);
   const panel = el(`aside.poll-panel${display ? '.poll-display' : ''}`, { id: 'poll-panel', hidden: true, 'aria-labelledby': 'poll-question' },
     el('header.poll-head', {}, el('span.poll-kicker', {}, icon('poll'), t('poll')), kind, countdown, minBtn),
@@ -63,7 +80,18 @@ export function createViewerPoll(app, { display, badges }) {
   badges.prepend(pill);
 
   function submit() {
-    if (!poll?.open || !selection.length || pending || timeUp()) return;
+    if (!poll?.open || pending || timeUp()) return;
+    if (free()) {
+      const answer = typed();
+      if (answer === null || answer === mine) return;
+      error = null;
+      pending = true;
+      sentChoice = answer;
+      send({ t: 'vote', id: poll.id, answer });
+      render();
+      return;
+    }
+    if (!selection.length) return;
     error = null;
     pending = true;
     sentChoice = [...selection];
@@ -75,10 +103,29 @@ export function createViewerPoll(app, { display, badges }) {
     submit();
   });
 
+  // ---- number and text polls (0012) ---------------------------------------------
+  const free = () => Boolean(poll) && isFree(poll);
+  // What the box would send: a number, a cleaned text, or null if it cannot be sent.
+  function typed() {
+    if (poll.type === 'number') return parseNumber(draft);
+    const text = cleanAnswer(draft);
+    return textKey(text) ? text : null;
+  }
+  // One's own number back in the box, in a form parseNumber reads again.
+  const editable = (v) => (typeof v === 'number'
+    ? v.toLocaleString(lang, { useGrouping: false, maximumFractionDigits: 20 }) : String(v));
+  const shownAnswer = (v) => (typeof v === 'number' ? formatNumber(v) : String(v));
+  freeInput.addEventListener('input', () => {
+    draft = freeInput.value;
+    dirty = true;
+    error = null;
+    render();
+  });
+
   // ---- contest mode (0009) --------------------------------------------------------
   const counting = () => Boolean(poll?.contest?.counts);
   // One answer to choose in a contest: a tap sends it (D25).
-  const tapToSend = () => !display && counting() && !poll.multiple;
+  const tapToSend = () => !display && counting() && !poll.multiple && !free();
   const msLeft = () => (deadline === null ? null : Math.max(0, deadline - performance.now()));
   const timeUp = () => deadline !== null && msLeft() === 0;
 
@@ -176,19 +223,29 @@ export function createViewerPoll(app, { display, badges }) {
     }));
   }
 
-  function renderForm() {
-    buildOptions();
+  // The box of a number or text poll.
+  function renderFree() {
+    options.hidden = true;
+    freeBox.hidden = false;
+    const number = poll.type === 'number';
+    freeInput.inputMode = number ? 'decimal' : 'text';
+    freeHint.hidden = !number;
+    if (freeInput.value !== draft) freeInput.value = draft;
     const locked = !poll.open || timeUp();
-    for (const input of options.querySelectorAll('input')) {
-      input.checked = selection.includes(Number(input.value));
-      input.disabled = locked;
-    }
-    const same = mine !== null && sameSet(selection, mine);
-    sendBtn.textContent = mine ? t('pollChange') : t('pollSend');
-    sendBtn.disabled = locked || !selection.length || same || pending;
-    // One tap sends; Send shows only when a choice is stuck unsent (refused,
-    // lost with the connection, or chosen while the server had another).
-    sendBtn.parentElement.hidden = tapToSend() && (pending || same || !selection.length || locked);
+    freeInput.disabled = locked;
+    const value = typed();
+    const written = draft.trim() !== '';
+    readAs.hidden = !number || !written;
+    readAs.textContent = number && written ? (value === null ? t('pollNotNumber') : t('pollReadAs', { n: formatNumber(value) })) : '';
+    readAs.classList.toggle('poll-read-as-error', number && written && value === null);
+    const same = mine !== null && value === mine;
+    sendBtn.textContent = mine !== null ? t('pollChange') : t('pollSend');
+    sendBtn.disabled = locked || value === null || same || pending;
+    sendBtn.parentElement.hidden = false;
+    renderStatus(same, mine !== null ? t('pollTypedNotSent') : value !== null && counting() ? t('pollNotSentYet') : '');
+  }
+
+  function renderStatus(same, idle) {
     status.className = 'poll-status';
     if (error) {
       status.textContent = t({ 'poll-closed': 'pollClosedYou', 'slow-down': 'pollSlowDown' }[error] ?? 'pollNotSent');
@@ -201,8 +258,40 @@ export function createViewerPoll(app, { display, badges }) {
     } else if (timeUp()) {
       status.textContent = t('pollTimeUp');
     } else {
-      status.textContent = mine ? t('pollChangedNotSent') : selection.length && counting() ? t('pollNotSentYet') : '';
+      status.textContent = idle;
     }
+  }
+
+  function renderForm() {
+    if (free()) {
+      renderFree();
+      return;
+    }
+    options.hidden = false;
+    freeBox.hidden = true;
+    buildOptions();
+    const locked = !poll.open || timeUp();
+    for (const input of options.querySelectorAll('input')) {
+      input.checked = selection.includes(Number(input.value));
+      input.disabled = locked;
+    }
+    const same = mine !== null && sameSet(selection, mine);
+    sendBtn.textContent = mine ? t('pollChange') : t('pollSend');
+    sendBtn.disabled = locked || !selection.length || same || pending;
+    // One tap sends; Send shows only when a choice is stuck unsent (refused,
+    // lost with the connection, or chosen while the server had another).
+    sendBtn.parentElement.hidden = tapToSend() && (pending || same || !selection.length || locked);
+    renderStatus(same, mine ? t('pollChangedNotSent') : selection.length && counting() ? t('pollNotSentYet') : '');
+  }
+
+  // A number or text poll's lines in the results: one's own answer (not on
+  // the projector) and the right one once public.
+  function renderFreeResults(solution) {
+    results.element.hidden = free();
+    mineLine.hidden = display || !free() || mine === null;
+    if (!mineLine.hidden) mineLine.textContent = t('pollYourAnswerIs', { a: shownAnswer(mine) });
+    solutionLine.hidden = !free() || !solution;
+    if (!solutionLine.hidden) solutionLine.textContent = t('pollSolution', { a: solutionText(poll.type, solution) });
   }
 
   // The projector: nobody scrolls it, so the text shrinks until the whole
@@ -227,7 +316,8 @@ export function createViewerPoll(app, { display, badges }) {
     document.body.classList.toggle('poll-open', visible);
     if (!poll) return;
     question.textContent = poll.question;
-    kind.textContent = poll.multiple ? t('pollMultiple') : t('pollSingle');
+    kind.textContent = poll.type === 'number' ? t('pollNumber') : poll.type === 'text' ? t('pollText')
+      : poll.multiple ? t('pollMultiple') : t('pollSingle');
     renderContest();
     pill.querySelector('.poll-pill-dot').hidden = display || !poll.open || mine !== null;
     if (display) {
@@ -236,9 +326,12 @@ export function createViewerPoll(app, { display, badges }) {
       // gets none before; a projector tab that controls the slides connects
       // as a presenter and gets them, so it holds them back itself.
       const key = poll.open || !poll.revealed ? null : poll.correct;
-      results.update(poll.revealed ? poll : { ...poll, counts: null }, { correct: key });
+      // Number or text (0012): never what people typed; the right answer once public.
+      const solution = poll.open || !poll.revealed ? null : poll.solution ?? null;
+      if (!free()) results.update(poll.revealed ? poll : { ...poll, counts: null }, { correct: key });
+      renderFreeResults(solution);
       total.textContent = `${answers(poll.voters)} · ${poll.open ? t('pollAnswerOnDevice') : t('pollClosedState')}`;
-      showGrades(key?.length ? poll.grades : null);
+      showGrades(key?.length || solution ? poll.grades : null);
       fit();
       return;
     }
@@ -251,12 +344,14 @@ export function createViewerPoll(app, { display, badges }) {
     closedNote.hidden = poll.open;
     if (poll.open) renderForm();
     if (resultsBox.hidden) return;
-    closedNote.textContent = mine ? t('pollClosedYou') : `${t('pollClosedYou')} ${t('pollNotAnswered')}`;
+    closedNote.textContent = mine !== null ? t('pollClosedYou') : `${t('pollClosedYou')} ${t('pollNotAnswered')}`;
     // Closed but not public yet: the answers, one's own marked, no counts.
-    results.update({ options: poll.options, counts: r?.counts ?? null, voters: r?.voters ?? 0 }, { mine, correct: r?.correct ?? null });
+    if (!free()) results.update({ options: poll.options, counts: r?.counts ?? null, voters: r?.voters ?? 0 }, { mine, correct: r?.correct ?? null });
+    renderFreeResults(r?.solution ?? null);
     total.textContent = r ? answers(r.voters) : t('pollResultsNotYet');
-    showGrades(r?.correct?.length ? r.grades : null);
-    const grade = r?.correct?.length ? r.grade : null;
+    const keyed = Boolean(r?.correct?.length || r?.solution);
+    showGrades(keyed ? r.grades : null);
+    const grade = keyed ? r.grade : null;
     verdict.hidden = !grade;
     verdict.className = grade ? `poll-verdict poll-verdict-${grade}` : 'poll-verdict';
     if (grade) {
@@ -301,11 +396,18 @@ export function createViewerPoll(app, { display, badges }) {
     // What is ticked here is settled once the server has it (from this tab
     // or another of the same participant); an answer lost with the connection
     // stays ticked, to send again.
-    if (dirty && mine && sameSet(mine, selection)) dirty = false;
+    if (free()) {
+      if (dirty && mine !== null && typed() === mine) dirty = false;
+    } else if (dirty && mine && sameSet(mine, selection)) {
+      dirty = false;
+    }
     if (ack) pending = false;
-    if (!dirty) selection = mine ? [...mine] : [];
+    if (!dirty) {
+      selection = Array.isArray(mine) ? [...mine] : [];
+      draft = mine === null || Array.isArray(mine) ? '' : editable(mine);
+    }
     // Tapped again while the last answer was on its way: send the new one.
-    const changed = ack && dirty && sentChoice && !sameSet(selection, sentChoice);
+    const changed = ack && dirty && !free() && sentChoice && !sameSet(selection, sentChoice);
     if (ack) sentChoice = null;
     if (changed && tapToSend() && poll?.open) submit();
     else render();
@@ -315,7 +417,11 @@ export function createViewerPoll(app, { display, badges }) {
     attach(sender) { send = sender; },
     // `poll` (participant) or `polls` (display) messages.
     onMessage(msg) {
-      if (msg.t === 'poll' && !display) take(msg.poll ?? null, Array.isArray(msg.mine) ? msg.mine : null, msg.ack === true);
+      if (msg.t === 'poll' && !display) {
+        // A number or text poll's own answer is a number or a text (D18 of 0012).
+        const own = Array.isArray(msg.mine) || typeof msg.mine === 'number' || typeof msg.mine === 'string' ? msg.mine : null;
+        take(msg.poll ?? null, own, msg.ack === true);
+      }
       else if (msg.t === 'poll-counts' && !display) followCounts(msg);
       else if (msg.t === 'polls' && display) take(msg.runs?.find((r) => r.slide === msg.shown) ?? null);
     },

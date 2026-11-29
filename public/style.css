@@ -629,6 +629,24 @@ body.room-waiting .remote { visibility: hidden; }
 .poll-verdict-partial { color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
 .poll-verdict-wrong { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
 .poll-grades { margin: .35rem 0 0; font-size: .9rem; color: var(--muted); }
+/* Number and text answers (0012): a box instead of the options; in the
+   results one's own answer and the right one, never what others typed. */
+.poll-free { display: flex; flex-direction: column; gap: .45rem; }
+.poll-free-label { font-weight: 600; font-size: .9rem; }
+.poll-free-input { width: 100%; min-height: 3.1rem; font-size: 1.15rem; padding: .6rem .85rem; border-radius: 12px; }
+.poll-free-hint, .poll-read-as { margin: 0; font-size: .85rem; color: var(--muted); }
+.poll-read-as { font-variant-numeric: tabular-nums; }
+.poll-read-as-error { color: var(--danger); }
+.poll-mine-free { margin: 0 0 .6rem; font-weight: 600; overflow-wrap: anywhere; }
+.poll-solution {
+  margin: 0 0 .8rem; padding: .6rem .85rem; border-radius: 12px; font-weight: 650; overflow-wrap: anywhere;
+  color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+.poll-answers .poll-others .poll-text { color: var(--muted); font-style: italic; }
+.p-poll-solution { margin: .2rem 0 .6rem; font-weight: 650; color: var(--ok); overflow-wrap: anywhere; }
+.p-poll-solution.p-poll-open-question { color: var(--muted); font-weight: 500; }
+.p-poll-accepted, .p-poll-median { margin: 0 0 .6rem; font-size: .9rem; overflow-wrap: anywhere; }
+.p-poll-median { margin-top: .6rem; font-variant-numeric: tabular-nums; }
 /* The projector: read from the back of the room. --poll-scale shrinks it all
    to fit without scrolling (viewer-poll.js). */
 .poll-display .poll-question { font-size: calc(clamp(1.3rem, 2.3vw, 2.3rem) * var(--poll-scale, 1)); }
@@ -638,6 +656,7 @@ body.room-waiting .remote { visibility: hidden; }
 .poll-display .poll-bar { height: calc(clamp(.7rem, 1.1vw, 1.25rem) * var(--poll-scale, 1)); }
 .poll-display .poll-total { font-size: calc(clamp(.9rem, 1.2vw, 1.2rem) * var(--poll-scale, 1)); }
 .poll-display .poll-right-mark { font-size: .62em; }
+.poll-display .poll-solution { font-size: calc(clamp(1.1rem, 1.8vw, 2rem) * var(--poll-scale, 1)); }
 .poll-display .poll-grades { font-size: calc(clamp(.9rem, 1.2vw, 1.2rem) * var(--poll-scale, 1)); }
 .poll-pill {
   min-height: 2.25rem; padding: .3rem .9rem; border-radius: 999px; font-size: .88rem; gap: .4rem;
@@ -1183,6 +1202,17 @@ dialog .password-control { margin-top: 1.25rem; }
 .e-poll-contest .hint { margin: .5rem 0 0; }
 .e-poll-contest input[aria-invalid=true] { border-color: var(--danger); }
 .e-poll-incomplete { color: var(--warn); }
+/* Number and text answers (0012). */
+.e-poll-type { margin-top: 1rem; }
+.e-poll-type select { display: block; margin-top: .3rem; }
+.e-poll-free { margin-top: 1rem; }
+.e-poll-free > input, .e-poll-tolerance input { width: 100%; max-width: 22rem; }
+.e-poll-tolerance { margin-top: .8rem; }
+.e-poll-tolerance .row { gap: .5rem; flex-wrap: wrap; }
+.e-poll-tolerance input[type=number] { width: 8rem; }
+.e-poll-tolerance select { width: auto; flex: 1; min-width: 10rem; max-width: 14rem; }
+.e-poll-accept { list-style: none; margin: 0 0 .6rem; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.e-poll-free input[aria-invalid=true] { border-color: var(--danger); }
 .e-poll-foot { margin-top: .8rem; }
 .e-poll-mark { display: none; width: .9rem; height: .9rem; margin-right: 4px; color: var(--accent); }
 .e-group.has-poll .e-poll-mark { display: inline; }

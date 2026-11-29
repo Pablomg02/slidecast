@@ -75,10 +75,12 @@ export function correctness(choice, correct, multiple, options) {
 
 // The points of one ballot (D6): P · c · (1 − speed · t/T), rounded. `at` is
 // the open clock (ms) when the ballot was received, `T` the countdown limit
-// or, without one, how long answers were open. Returns the parts too, so the
-// phone can explain the points.
-export function pointsFor({ choice, at }, { correct, multiple, options, points, T }, { speed }) {
-  const c = correctness(choice, correct, multiple, options);
+// or, without one, how long answers were open. `c`, when given, is the
+// ballot's correctness already known (a number or text answer, 0012: 1 or 0)
+// instead of the one of `choice`. Returns the parts too, so the phone can
+// explain the points.
+export function pointsFor({ choice, at, c: known }, { correct, multiple, options, points, T }, { speed }) {
+  const c = typeof known === 'number' ? known : correctness(choice, correct, multiple, options);
   const t = Math.min(Math.max(at ?? 0, 0), T);
   const late = T > 0 ? t / T : 0;
   return { points: Math.round(points * c * (1 - (speed / 100) * late)), c, t, T };

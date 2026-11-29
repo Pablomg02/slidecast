@@ -313,3 +313,36 @@ test('the CSV of a deck nobody has connected to is not found', async (t) => {
   const res = await app.inject({ method: 'GET', url: '/api/decks/quiet/contest.csv', headers: LOCAL });
   assert.equal(res.statusCode, 404);
 });
+
+test('a text question scores like a one-answer one; an open one never counts; the spreadsheet has its column (0012)', async (t) => {
+  const { app, presenter, viewer, clock } = await setup(t);
+  const put = (slide, poll) => app.inject({ method: 'PUT', url: `/api/admin/decks/talk/slides/${slide}`, headers: LOCAL, payload: { notes: '', steps: {}, poll } });
+  assert.equal((await put('quiz', { question: 'Largest planet?', type: 'text', answer: 'Júpiter' })).statusCode, 200);
+  assert.equal((await put('opinion', { question: 'Why?', type: 'text' })).statusCode, 200);
+  const p = await presenter();
+  const ana = await viewer('Ana');
+  const bea = await viewer('Bea');
+  const poll = await launch(p, ana);
+  assert.equal(poll.contest.counts, true);
+  await bea.next(isPoll((m) => m.poll));
+  clock.ms = 10_000;
+  ana.send({ t: 'vote', id: poll.id, answer: 'jupiter' });
+  await ana.next(isPoll((m) => m.ack));
+  bea.send({ t: 'vote', id: poll.id, answer: 'Saturno' });
+  await bea.next(isPoll((m) => m.ack));
+  p.send({ t: 'poll', action: 'close', slide: 'quiz', results: true });
+  await ana.next(isScore((m) => m.points === 750));
+  const closed = await bea.next(isPoll((m) => m.poll?.results?.grade));
+  assert.equal(closed.poll.results.grade, 'wrong');
+  assert.equal(closed.poll.contest.score.points, 0);
+  const ranking = await p.next(isRanking((m) => m.rows.length === 2 && m.rows[0].points === 750));
+  assert.deepEqual(ranking.rows.map((r) => [r.name, r.points, r.right]), [['Ana', 750, 1], ['Bea', 0, 0]]);
+
+  p.send({ t: 'poll', action: 'show', slide: 'opinion' });
+  const open = (await ana.next(isPoll((m) => m.poll?.question === 'Why?'))).poll;
+  assert.deepEqual(open.contest, { counts: false });
+  const res = await app.inject({ method: 'GET', url: '/api/decks/talk/contest.csv', headers: LOCAL });
+  const lines = res.body.split('\r\n');
+  assert.ok(lines[0].endsWith('"Largest planet?"'), lines[0]);
+  assert.equal(lines[1], '"1";"Ana";"' + ana.n + '";"750";"1";"1";"750"');
+});

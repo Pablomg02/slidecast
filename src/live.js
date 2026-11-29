@@ -602,7 +602,8 @@ export async function createLive(ctx, { heartbeatMs = HEARTBEAT_MS, graceMs = GR
     // Only a first answer can complete "everyone answered": a changed one,
     // after answers were reopened, must not close them on the others.
     const first = !s.polls.shown?.ballots?.has(p.id);
-    const err = s.polls.vote(p.id, msg.id, msg.choice, at);
+    // A number or text poll's answer comes as `answer` (D14 of 0012).
+    const err = s.polls.vote(p.id, msg.id, Object.hasOwn(msg, 'answer') ? msg.answer : msg.choice, at);
     sendPoll(s, p, true);
     if (err) {
       send(client, { t: 'error', code: err, about: 'poll' });

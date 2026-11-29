@@ -291,7 +291,7 @@ export function createDeckStore({
   }
 
   // `poll`: undefined keeps the slide's poll, null removes it, an object
-  // replaces its text and right answers (D1 of 0006, 0007); its other fields are kept.
+  // replaces its text and right answers (D1 of 0006, 0007, 0012); its other fields are kept.
   async function updateSlide(slug, slideId, { notes = '', steps = {}, poll } = {}) {
     if (typeof slideId !== 'string' || !slideId || slideId.length > 200 || /[\0-\x1f]/.test(slideId)) {
       throw new DeckError('ERR_BAD_INPUT', 'invalid slide id');
@@ -320,6 +320,10 @@ export function createDeckStore({
         if (!cleaned.poll.correct) delete slide.poll.correct; // no right answers: an opinion poll (0007)
         // Contest fields left out go back to the deck's defaults (D3 of 0009).
         for (const key of ['points', 'time', 'contest']) if (!Object.hasOwn(cleaned.poll, key)) delete slide.poll[key];
+        // A number or text poll has no options; an options poll no typed answer (0012).
+        const free = Object.hasOwn(cleaned.poll, 'type');
+        const drop = free ? ['options', 'multiple', 'answer', 'tolerance', 'accept'] : ['type', 'answer', 'tolerance', 'accept'];
+        for (const key of drop) if (!Object.hasOwn(cleaned.poll, key)) delete slide.poll[key];
       }
       meta.slides[slideId] = slide;
     });

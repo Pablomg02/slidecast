@@ -6,6 +6,20 @@ include breaking changes, always listed here.
 
 ## [Unreleased]
 
+- Number and text answers. A poll can take `"type": "number"` or `"type":
+  "text"` in `deck.json` (or **Type of answer** in the notes editor): the
+  audience types the answer in a box instead of choosing an option. A number
+  is right within `tolerance` of `answer` (absolute, or `"N%"` of the
+  answer); a text is right if it matches `answer` or one of `accept`,
+  ignoring capitals, spaces, accents, punctuation and symbols (only letters
+  and digits count; ñ is not n). Without
+  `answer` it is an open question. The presenter sees what people typed,
+  grouped and counted, with the median for numbers; the projector and the
+  phones only the right answer, how many answered and how many got it right.
+  In contest mode it scores like a one-answer question. Decisions in plan
+  0012. Protocol: `{t: 'vote', id, answer}` for these polls; poll messages
+  gain `type` (all polls) and `solution`, and for presenters `answers`,
+  `others` and `median`; a participant's `mine` is then a number or a text.
 - Join screen. A QR button in the presenter view (beside the tabs; on a
   phone, under **More**) puts a QR code that opens the deck, the address to
   type and, if the admin allows it, the viewer password on every screen with

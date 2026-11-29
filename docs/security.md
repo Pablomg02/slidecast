@@ -193,14 +193,20 @@ open. Projector windows that do not control the slides receive the counts
 only once shown; one that controls them connects as a presenter, receives
 them, and keeps them off its screen until shown. They can answer only that
 poll, once per participant (a new answer replaces the previous one, from
-any of its windows), with options the server checks; at most 10 answers per
-10 s. A participant is a browser, not a person: like any poll without
+any of its windows), with options, or a number or a text of up to 150
+characters, that the server checks; at most 10 answers per 10 s. A participant is a browser, not a person: like any poll without
 accounts, someone opening private windows, or a script, can answer more than
 once, within the limit of new participants (200 per minute per address, and
 the room's size); *do not admit more people* stops new participants. A
 removed participant's answer is deleted; one whose page has been gone for
 two minutes keeps it. Results are anonymous: presenters and projectors
-receive only counts, and only while their session may still present. The
+receive only counts and, for number and text polls, what was typed, grouped
+without names and shown as text (never HTML), and only while their session
+may still present. A projector that does not control the slides never
+receives the typed answers, nor the other accepted answers of a text poll;
+one that controls them receives them like any presenter and keeps them off
+its screen. Participants and projectors get a number or text poll's right
+answer only once answers close and the results are shown. The
 server keeps each participant's answer, by its random id, only to show it
 back to them. Answers live in memory only, are never written to disk or
 logged, and are forgotten when the room closes or the server restarts.

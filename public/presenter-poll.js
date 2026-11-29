@@ -5,7 +5,9 @@
 // text from deck.json and sends everyone the new state. Presenters always see
 // the results; the audience and the projector only once they are made public.
 import { t, el, icon, confirmButton } from './shell.js';
-import { createResults, pollOf, samePoll, letter, answers, gradesText } from './poll.js';
+import {
+  createResults, createAnswerList, pollOf, samePoll, letter, answers, gradesText, hasKey, isFree, solutionText, formatNumber,
+} from './poll.js';
 
 export function createPresenterPoll({ send, onSee, onLaunch, contestConfig = () => null }) {
   let polls = { shown: null, runs: [] };
@@ -46,7 +48,7 @@ export function createPresenterPoll({ send, onSee, onLaunch, contestConfig = () 
     const c = run ? run.contest : (() => {
       const cfg = contestConfig();
       if (!cfg?.on) return null;
-      if (!p.correct?.length || p.contest === false) return { counts: false };
+      if (!hasKey(p) || p.contest === false) return { counts: false };
       const time = Object.hasOwn(p, 'time') ? p.time : cfg.time;
       return { counts: true, points: p.points ?? cfg.points, limit: time === null ? null : time * 1000 };
     })();
@@ -69,6 +71,11 @@ export function createPresenterPoll({ send, onSee, onLaunch, contestConfig = () 
     const question = el('h3.p-poll-question');
     const preview = el('ol.p-poll-preview');
     const results = createResults();
+    // A number or text poll (0012): what people typed, grouped, and its right answer.
+    const answerList = createAnswerList();
+    const solutionLine = el('p.p-poll-solution', { hidden: true });
+    const acceptLine = el('p.p-poll-accepted.muted', { hidden: true });
+    const medianLine = el('p.p-poll-median.muted', { hidden: true });
     const total = el('p.p-poll-total.muted');
     const gradesLine = el('p.p-poll-grades', { hidden: true });
     const edited = el('p.p-poll-edited', { hidden: true }, t('pollEdited'));
@@ -124,7 +131,7 @@ export function createPresenterPoll({ send, onSee, onLaunch, contestConfig = () 
     };
     const actions = el('div.p-poll-actions', {}, Object.values(buttons));
     const menu = el('div.p-poll-menu', { id: menuId, hidden: true }, Object.values(items));
-    const root = el(`section.p-poll-card.p-poll-${name}`, { hidden: true }, el('div.row.p-poll-top', {}, chips, countdown), question, preview, results.element, total, gradesLine, edited, actions, menu);
+    const root = el(`section.p-poll-card.p-poll-${name}`, { hidden: true }, el('div.row.p-poll-top', {}, chips, countdown), question, preview, solutionLine, acceptLine, results.element, answerList.element, medianLine, total, gradesLine, edited, actions, menu);
     const chip = (text, cls = '') => el(`span.p-poll-chip${cls}`, {}, text);
     let menuOpen = false;
     // A focused button that goes away leaves the focus on the page, where the
@@ -160,6 +167,18 @@ export function createPresenterPoll({ send, onSee, onLaunch, contestConfig = () 
     };
     let previewKey = null;
 
+    // The right answer of a number or text poll (its `def`, or its run's
+    // `solution`), or that it has none.
+    function showSolution(p, solution) {
+      const on = isFree(p);
+      solutionLine.hidden = !on;
+      acceptLine.hidden = !on || !solution?.accept?.length;
+      if (!on) return;
+      setText(solutionLine, solution ? t('pollSolution', { a: solutionText(p.type, solution) }) : t('pollOpenQuestion'));
+      solutionLine.classList.toggle('p-poll-open-question', !solution);
+      if (!acceptLine.hidden) setText(acceptLine, t('pollAccepted', { list: solution.accept.join(', ') }));
+    }
+
     function tick() {
       const ms = deadline === null ? null : Math.max(0, deadline - performance.now());
       countdown.hidden = ms === null;
@@ -182,10 +201,12 @@ export function createPresenterPoll({ send, onSee, onLaunch, contestConfig = () 
         const p = run ?? def;
         setText(question, p.question);
         const where = p === run && run.slide !== slide ? chip(t('pollFromSlide', { id: run.slide }), '.p-poll-chip-quiet') : null;
-        const kind = chip(p.multiple ? t('pollMultiple') : t('pollSingle'), '.p-poll-chip-quiet');
+        const kind = chip(p.type === 'number' ? t('pollNumber') : p.type === 'text' ? t('pollText')
+          : p.multiple ? t('pollMultiple') : t('pollSingle'), '.p-poll-chip-quiet');
         // The presenter always sees the right answers (0007); the audience
         // only once answers close and the results are shown (0008).
-        const keyed = p.correct?.length ? chip(t('pollHasKey'), '.p-poll-chip-quiet') : null;
+        const keyed = hasKey(p) ? chip(t('pollHasKey'), '.p-poll-chip-quiet') : null;
+        const typed = isFree(p);
         const contestText = contestChip(p, run);
         const contestTag = contestText ? chip(contestText, '.p-poll-chip-contest') : null;
         deadline = run?.open && Number.isFinite(run.left) ? receivedAt + run.left : null;
@@ -193,11 +214,14 @@ export function createPresenterPoll({ send, onSee, onLaunch, contestConfig = () 
         if (!run) {
           target = slide;
           chips.replaceChildren(...[chip(t('pollNotLaunched')), kind, keyed, contestTag].filter(Boolean));
-          preview.hidden = false;
-          const key = JSON.stringify([def.options, def.correct ?? []]);
-          if (key !== previewKey) {
+          preview.hidden = typed;
+          showSolution(def, typed && def.answer !== undefined ? def : null);
+          answerList.element.hidden = true;
+          medianLine.hidden = true;
+          const key = JSON.stringify([def.options ?? [], def.correct ?? []]);
+          if (!typed && key !== previewKey) {
             previewKey = key;
-            preview.replaceChildren(...def.options.map((o, i) => {
+            preview.replaceChildren(...(def.options ?? []).map((o, i) => {
               const right = Boolean(def.correct?.includes(i));
               return el(`li${right ? '.poll-right' : ''}`, {}, el('span.poll-letter', {}, letter(i)), el('span', {}, o),
                 right ? el('span.poll-right-mark', {}, icon('check'), el('span', {}, t('pollRight'))) : null);
@@ -218,8 +242,13 @@ export function createPresenterPoll({ send, onSee, onLaunch, contestConfig = () 
           chip(run.revealed ? t('pollResultsPublic') : t('pollResultsSecret'), run.revealed ? '.p-poll-chip-public' : ''),
           kind, keyed, contestTag, where].filter(Boolean));
         preview.hidden = true;
-        results.element.hidden = false;
-        results.update(run, { correct: run.correct });
+        showSolution(run, run.solution ?? null);
+        results.element.hidden = typed;
+        answerList.element.hidden = !typed;
+        if (typed) answerList.update(run);
+        else results.update(run, { correct: run.correct });
+        medianLine.hidden = run.type !== 'number' || run.median === null || run.median === undefined;
+        if (!medianLine.hidden) setText(medianLine, t('pollMedian', { n: formatNumber(run.median) }));
         total.hidden = false;
         setText(total, `${answers(run.voters)} · ${t('pollConnected', { m: viewers })}`);
         gradesLine.hidden = !run.grades;

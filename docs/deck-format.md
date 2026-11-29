@@ -52,7 +52,7 @@ simplest deck: upload it as a `.html` file from the admin panel.
 | `contest` | Contest mode: polls with right answers score points and make a ranking. See [Contest mode](#contest-mode). | off |
 | `frozen` | `true`: every screen lays the deck out at one fixed size, 1920 pixels on the long side with the shape of `aspect`, and scales it to fit. Responsive decks lose their phone layout; the deck's own full screen is disabled (`F` still works); open screens reload when it or the aspect changes through **Settings** or a deck update. See [Frozen decks](#frozen-decks). | off |
 | `pointer` | `true`: presenters can show a laser dot on every screen that shows the live step (button or `P` in the presenter view). Needs `frozen`. | off |
-| `slides` | Per slide id: `notes` for the whole slide, `steps` for individual steps (keys are step numbers), and an optional `poll`. | `{}` |
+| `slides` | Per slide id: `notes` for the whole slide, `steps` for individual steps (keys are step numbers), and an optional `poll` (options, or a [number or text answer](#number-and-text-answers)). | `{}` |
 
 A slide's `poll` is launched from the presenter view on any step of that
 slide; the audience answers it on their devices. `question` (up to 300
@@ -65,6 +65,59 @@ counts as right; with several, choosing exactly them is right, only some of
 them is partly right, and any other answer makes it wrong. Without `correct`
 it is an opinion poll. A poll without a question or with fewer than two
 answers is kept but cannot be launched. The notes editor writes polls too.
+
+### Number and text answers
+
+Instead of choosing among options, the audience can type the answer in a
+box: a number or a text.
+
+```json
+{
+  "slides": {
+    "earth": {
+      "poll": {
+        "question": "How many km is the Earth's diameter?",
+        "type": "number",
+        "answer": 12742,
+        "tolerance": "5%"
+      }
+    },
+    "planet": {
+      "poll": {
+        "question": "Which planet is the largest?",
+        "type": "text",
+        "answer": "Jupiter",
+        "accept": ["Jove"]
+      }
+    }
+  }
+}
+```
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `type` | `"number"` or `"text"`: the audience types the answer. `options`, `multiple` and `correct` do not apply. | `"choice"` (options) |
+| `answer` | The right answer: a JSON number for `number`, a text of up to 150 characters for `text`. Without it the question is open: answers are collected with no right or wrong, and it never counts in a contest. | none |
+| `tolerance` | `number` only: how far from `answer` still counts as right. A number is absolute (`50`: from 12692 to 12792); a text `"N%"` (0 to 100) is a percentage of the answer (`"5%"`: ± 637.1). | `0`: exact |
+| `accept` | `text` only: up to 20 other answers that also count as right. | none |
+
+A text answer is compared by its letters and digits only, ignoring
+capitals, spaces, accents, punctuation and symbols: `Júpiter`, ` jupiter `
+and `JUPITER!` all match `Jupiter`, `e-mail` matches `email`, and `C++`
+matches `C` (and `-5` matches `5`: use a number answer for signed numbers);
+`ñ` stays different from `n`. A number answer is
+right when it is within `tolerance` of `answer` (a percentage of `0` stays
+exact). On a phone, numbers are typed without thousands separators and a
+comma works as the decimal point (`3,14`); the phone shows how it reads
+what was typed before it is sent.
+
+Only the presenter sees what people typed, grouped and counted, with the
+right ones marked and, for numbers, the median. The projector and the
+phones never show the audience's answers: once answers close and the
+results are shown, they show the right answer (`accept` is not shown), how
+many answered and how many got it right, and each participant whether they
+did. In contest mode such a question scores like a one-answer question:
+right earns its points (less the slowness penalty), wrong earns 0.
 
 ### Contest mode
 
@@ -100,7 +153,8 @@ ranking (the admin panel's deck **Settings** writes it):
 | poll `time` | This question's countdown in seconds, or `null` for none. | the deck's |
 | poll `contest` | `false`: this question does not count (a warm-up). | counts |
 
-Only polls with right answers count; opinion polls never do. A question
+Only polls with right answers count (for a number or text answer, an
+`answer`); opinion polls and open questions never do. A question
 scores once the presenter closes answers and shows the results; reopening
 answers puts its points on hold until it is closed again. A field with a
 wrong value is ignored (the default applies), so a hand-written deck keeps
@@ -319,7 +373,12 @@ Write a presentation as ONE self-contained index.html file for slidecast.
   "poll": {"question": "…", "options": ["…", "…"], "multiple": false, "correct": [0]}
   (2 to 10 short plain-text answers; "multiple": true allows several;
   "correct" lists the right answers by position from 0, or leave it out for
-  an opinion poll).
+  an opinion poll). For an answer the audience types instead:
+  "poll": {"question": "…", "type": "number", "answer": 42, "tolerance": "5%"}
+  ("tolerance" absolute like 2, or a percentage like "5%") or
+  "poll": {"question": "…", "type": "text", "answer": "…", "accept": ["…"]}
+  (only letters and digits count: capitals, spaces, accents, punctuation and
+  symbols are ignored).
 ```
 
 Start from `slidecast new my-talk`, which copies the demo deck, if you prefer

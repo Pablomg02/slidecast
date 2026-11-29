@@ -280,8 +280,9 @@ it.
 
 ### Polls
 
-A slide can carry a poll: a question and 2 to 10 answers, with one answer or
-several allowed. Write it in the notes editor (**Add a poll**, under the
+A slide can carry a poll: a question and 2 to 10 answers to choose from, with
+one answer or several allowed, or a number or a text the audience types
+(below). Write it in the notes editor (**Add a poll**, under the
 slide's notes) or in `deck.json` ([deck format](docs/deck-format.md#deckjson)).
 Tick **Correct** next to the right answers to make it a question with a
 solution; leave them all unticked for an opinion poll.
@@ -301,6 +302,13 @@ solution; leave them all unticked for an opinion poll.
   who answered what. Until you show the results, viewers see only their own
   answer, and the projector (the viewer window of the presenter, controlling
   or not) how many answered, so nobody leans towards the leading answer.
+- **Number and text answers.** Instead of options, a poll can ask the
+  audience to type a number (right within a margin you set, absolute or a
+  percentage) or a text (right if it matches the answer or one of the other
+  accepted ones, ignoring capitals, spaces, accents, punctuation and symbols). In the
+  editor, choose it in **Type of answer**. Only you see what people typed,
+  grouped and counted; the projector and the phones show only the right
+  answer and how many got it. Without a right answer it is an open question.
 - **Right answers.** If the poll has them, you see them marked from the start,
   with how many got it right, partly right or wrong. Viewers and the projector
   see them only once you close the answers and show the results: each viewer

@@ -2,11 +2,12 @@
 // and each slide's poll (0006). Saved to deck.json through the admin API; the
 // live hub only hears of it to update presenters.
 import {
-  t, el, api, setTitle, createDeckFrame, keyActionFromEvent, isOwnKey, icon, confirmButton,
+  t, lang, el, api, setTitle, createDeckFrame, keyActionFromEvent, isOwnKey, icon, confirmButton,
   parseAspect, parseLayout,
 } from './shell.js';
 import { renderMarkdown } from './markdown.js';
-import { POLL_LIMITS, letter, pollOf, validCorrect } from './poll.js';
+import { POLL_LIMITS, letter, pollOf, validCorrect, isFree, ANSWER_MAX, cleanAnswer } from './poll.js';
+import { parseNumber, cleanTolerance, textKey } from './answer-rules.js';
 
 const slug = decodeURIComponent(location.pathname.split('/')[3] ?? '');
 const app = document.getElementById('app');
@@ -24,13 +25,51 @@ const pollTouched = new Set();
 // shown corrected, with a warning, and saved corrected with the next change.
 const pollFixed = new Set();
 
+const clip = (v, max) => [...v].slice(0, max).join('');
+const ACCEPT_MAX = 20;
+const validAnswerNumber = (v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1e15;
+const validTolerance = (v) => !cleanTolerance(v).error;
+const hasNoKey = (text) => cleanAnswer(text) !== '' && !textKey(cleanAnswer(text));
+
+// A number or text poll (0012) in a shape the form can hold: number polls
+// keep a valid answer and margin as written; text polls an answer and the
+// list of other accepted answers, possibly empty while being written.
+function editableFree(raw, question) {
+  const out = { question, type: raw.type };
+  if (raw.type === 'number') {
+    if (validAnswerNumber(raw.answer)) out.answer = raw.answer;
+    if (Object.hasOwn(raw, 'tolerance') && validTolerance(raw.tolerance)) out.tolerance = raw.tolerance;
+  } else {
+    const answer = typeof raw.answer === 'string' ? clip(raw.answer, ANSWER_MAX) : '';
+    // No letter or digit ("?!"): nothing to compare, the server refuses it.
+    out.answer = hasNoKey(answer) ? '' : answer;
+    out.accept = (Array.isArray(raw.accept) ? raw.accept : [])
+      .filter((a) => typeof a === 'string').slice(0, ACCEPT_MAX).map((a) => clip(a, ANSWER_MAX));
+  }
+  return { ...out, ...contestFields(raw) };
+}
+
+// What editableFree gives for a poll written correctly: anything else is
+// shown corrected, with the warning.
+function asWrittenFree(raw) {
+  const out = { question: raw.question, type: raw.type };
+  if (raw.type === 'number') {
+    if (raw.answer !== undefined && raw.answer !== null) out.answer = raw.answer;
+    if (Object.hasOwn(raw, 'tolerance')) out.tolerance = raw.tolerance;
+  } else {
+    out.answer = raw.answer ?? '';
+    out.accept = raw.accept ?? [];
+  }
+  return { ...out, ...contestOf(raw) };
+}
+
 // A poll from deck.json in a shape the form can hold (and the API accepts).
 function editablePoll(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const clip = (v, max) => [...v].slice(0, max).join('');
   const options = (Array.isArray(raw.options) ? raw.options : [])
     .filter((o) => typeof o === 'string').slice(0, POLL_LIMITS.options).map((o) => clip(o, POLL_LIMITS.option));
   const question = typeof raw.question === 'string' ? clip(raw.question, POLL_LIMITS.question) : '';
+  if (raw.type === 'number' || raw.type === 'text') return editableFree(raw, question);
   // Right answers (0007): positions of answers the form holds.
   const correct = validCorrect(raw.correct) ? [...new Set(raw.correct ?? [])].filter((i) => i < options.length) : [];
   return { question, options, multiple: raw.multiple === true, correct, ...contestFields(raw) };
@@ -57,9 +96,11 @@ for (const [id, entry] of Object.entries(notes)) {
   if (!entry || typeof entry !== 'object' || !('poll' in entry)) continue;
   const raw = entry.poll;
   const poll = editablePoll(raw);
-  const same = poll && JSON.stringify(poll) === JSON.stringify({
-    question: raw.question, options: raw.options, multiple: raw.multiple ?? false, correct: raw.correct ?? [], ...contestOf(raw),
-  });
+  const free = poll && isFree(poll);
+  const same = poll && (raw.type === undefined || ['choice', 'number', 'text'].includes(raw.type))
+    && JSON.stringify(poll) === JSON.stringify(free ? asWrittenFree(raw) : {
+      question: raw.question, options: raw.options, multiple: raw.multiple ?? false, correct: raw.correct ?? [], ...contestOf(raw),
+    });
   if (!same) {
     pollFixed.add(id);
     pollTouched.add(id);
@@ -69,7 +110,9 @@ for (const [id, entry] of Object.entries(notes)) {
 }
 const hasPoll = (slideId) => {
   const p = notes[slideId]?.poll;
-  return Boolean(p && (p.question.trim() || p.options.some((o) => o.trim())));
+  if (!p) return false;
+  const answer = typeof p.answer === 'string' ? p.answer.trim() !== '' : p.answer !== undefined;
+  return Boolean(p.question.trim() || (p.options ?? []).some((o) => o.trim()) || answer);
 };
 let index = 0;
 let saveTimer = null;
@@ -127,6 +170,27 @@ const pollContestBox = el('div.e-poll-contest-box', {},
   el('p.e-poll-label', {}, t('pollContestLegend')), pollContestOff, pollContestSet);
 const pollContestOpinion = el('p.hint', { id: 'poll-contest-opinion', hidden: true }, t('pollContestOpinion'));
 
+// The type of answer (0012): options, or a number or a text typed in a box.
+const pollType = el('select', { id: 'poll-type' },
+  el('option', { value: 'choice' }, t('pollTypeChoice')),
+  el('option', { value: 'number' }, t('pollTypeNumber')),
+  el('option', { value: 'text' }, t('pollTypeText')));
+const pollAnswer = el('input', { type: 'text', id: 'poll-answer', maxLength: ANSWER_MAX, autocomplete: 'off' });
+const pollAnswerHint = el('p.hint.e-poll-incomplete', { id: 'poll-answer-range', role: 'alert', hidden: true });
+const pollTolerance = el('input', { type: 'number', id: 'poll-tolerance', min: 0, step: 'any' });
+const pollToleranceUnit = el('select', { id: 'poll-tolerance-unit', 'aria-label': t('pollTolerance') },
+  el('option', { value: 'percent' }, t('pollTolerancePercent')),
+  el('option', { value: 'abs' }, t('pollToleranceAbs')));
+const pollToleranceBox = el('div.e-poll-tolerance', {},
+  el('label', { htmlFor: 'poll-tolerance' }, t('pollTolerance')), el('div.row', {}, pollTolerance, pollToleranceUnit));
+const pollAccept = el('ol.e-poll-accept', { id: 'poll-accept' });
+const pollAcceptAdd = el('button.small', { type: 'button', id: 'poll-accept-add', onclick: () => addAccept() }, `+ ${t('pollAcceptAdd')}`);
+const pollAcceptBox = el('div.e-poll-accept-box', {},
+  el('p.e-poll-label', {}, t('pollAcceptLabel')), pollAccept, pollAcceptAdd, el('p.hint', {}, t('pollTextRules')));
+const pollFreeBox = el('div.e-poll-free', { hidden: true },
+  el('label', { htmlFor: 'poll-answer' }, t('pollAnswerLabel')), pollAnswer, pollAnswerHint,
+  pollToleranceBox, pollAcceptBox, el('p.hint', { id: 'poll-free-hint' }, t('pollFreeHint')));
+
 // A value out of range is marked and not saved: the last valid one stays.
 function markRange(input, ok, hint) {
   input.setAttribute('aria-invalid', String(!ok));
@@ -177,8 +241,7 @@ function renderContest(poll) {
 }
 const pollArmed = { key: null, until: 0 };
 const pollFoot = el('div.row.e-poll-foot');
-const pollFields = el('div.e-poll-fields', { hidden: true },
-  el('label', { htmlFor: 'poll-question' }, t('pollQuestion')), pollQuestion,
+const pollChoiceBox = el('div.e-poll-choice', {},
   el('p.e-poll-label', { id: 'poll-options-label' }, t('pollOptionsLabel')),
   pollOptions,
   pollAddOption,
@@ -186,7 +249,12 @@ const pollFields = el('div.e-poll-fields', { hidden: true },
   el('div.row.e-poll-kind', { role: 'radiogroup', 'aria-label': t('pollKind') },
     el('label.inline', { htmlFor: 'poll-kind-single' }, kindSingle, t('pollKindSingle')),
     el('label.inline', { htmlFor: 'poll-kind-multiple' }, kindMultiple, t('pollKindMultiple'))),
-  pollCorrectAny,
+  pollCorrectAny);
+const pollFields = el('div.e-poll-fields', { hidden: true },
+  el('label', { htmlFor: 'poll-question' }, t('pollQuestion')), pollQuestion,
+  el('div.e-poll-type', {}, el('label', { htmlFor: 'poll-type' }, t('pollTypeLabel')), pollType),
+  pollChoiceBox,
+  pollFreeBox,
   pollContestBox,
   pollContestOpinion,
   pollIncomplete,
@@ -277,9 +345,17 @@ function renderPoll() {
   pollFields.hidden = !poll;
   if (!poll) return;
   pollQuestion.value = poll.question;
-  kindSingle.checked = !poll.multiple;
-  kindMultiple.checked = poll.multiple;
-  buildOptions();
+  pollType.value = poll.type ?? 'choice';
+  const free = isFree(poll);
+  pollChoiceBox.hidden = free;
+  pollFreeBox.hidden = !free;
+  if (free) {
+    renderFree(poll);
+  } else {
+    kindSingle.checked = !poll.multiple;
+    kindMultiple.checked = poll.multiple;
+    buildOptions();
+  }
   renderContest(poll);
   pollFoot.replaceChildren(el('span.grow'),
     confirmButton(t('pollRemove'), t('pollConfirmRemove'), `remove:${s.slide}`, () => removePoll(), pollArmed));
@@ -289,7 +365,21 @@ function renderPoll() {
 function pollHints() {
   const poll = notes[pollFor]?.poll;
   if (!poll) return;
-  pollIncomplete.hidden = Boolean(pollOf({ poll }));
+  const launchable = pollOf({ poll });
+  pollIncomplete.hidden = Boolean(launchable);
+  if (isFree(poll)) {
+    pollIncomplete.textContent = t('pollIncompleteFree');
+    // An answer that the server takes makes it a question with a solution.
+    const graded = launchable ? launchable.answer !== undefined : poll.answer !== undefined && poll.answer !== '';
+    pollContestBox.hidden = !graded;
+    pollContestOpinion.hidden = graded || !contest.on;
+    pollContestOpinion.textContent = t('pollContestOpen');
+    pollWrongCost.hidden = true;
+    pollAcceptAdd.disabled = (poll.accept?.length ?? 0) >= ACCEPT_MAX;
+    return;
+  }
+  pollIncomplete.textContent = t('pollIncomplete');
+  pollContestOpinion.textContent = t('pollContestOpinion');
   pollAddOption.disabled = poll.options.length >= POLL_LIMITS.options;
   pollCorrectAny.hidden = poll.multiple || poll.correct.length < 2;
   // The contest fields belong to polls with right answers.
@@ -395,8 +485,129 @@ pollQuestion.addEventListener('input', () => {
 pollQuestion.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
   e.preventDefault();
-  pollOptions.querySelector('input[type=text]')?.focus();
+  if (isFree(notes[pollFor].poll)) pollAnswer.focus();
+  else pollOptions.querySelector('input[type=text]')?.focus();
 });
+
+// ---- number and text answers (0012) -------------------------------------------
+
+// A number as the answer box shows it, read back the same by parseNumber.
+const editableNumber = (v) => v.toLocaleString(lang, { useGrouping: false, maximumFractionDigits: 20 });
+
+function renderFree(poll) {
+  const number = poll.type === 'number';
+  pollAnswer.inputMode = number ? 'decimal' : 'text';
+  pollAnswer.value = number ? (poll.answer === undefined ? '' : editableNumber(poll.answer)) : poll.answer ?? '';
+  pollToleranceBox.hidden = !number;
+  pollAcceptBox.hidden = number;
+  const tol = poll.tolerance;
+  pollTolerance.value = typeof tol === 'number' ? String(tol)
+    : typeof tol === 'string' ? String(Number.parseFloat(tol.replace(',', '.'))) : '';
+  pollToleranceUnit.value = typeof tol === 'number' ? 'abs' : 'percent';
+  for (const input of [pollAnswer, pollTolerance]) {
+    input.setCustomValidity('');
+    input.removeAttribute('aria-invalid');
+  }
+  pollAnswerHint.hidden = true;
+  if (!number) buildAccept();
+}
+
+// A number or a margin that cannot be read is marked and not saved.
+function markFree(input, ok, hint) {
+  input.setAttribute('aria-invalid', String(!ok));
+  input.setCustomValidity(ok ? '' : hint);
+  const message = pollAnswer.validationMessage || pollTolerance.validationMessage;
+  pollAnswerHint.hidden = !message;
+  pollAnswerHint.textContent = message;
+}
+
+pollType.addEventListener('change', () => {
+  const old = notes[pollFor].poll;
+  const base = { question: old.question };
+  const contestPart = contestFields(old);
+  const next = pollType.value;
+  notes[pollFor].poll = next === 'choice' ? { ...base, options: ['', ''], multiple: false, correct: [], ...contestPart }
+    : next === 'number' ? { ...base, type: 'number', ...contestPart }
+      : { ...base, type: 'text', answer: '', accept: [], ...contestPart };
+  pollFor = null;
+  renderPoll();
+  pollEdited();
+});
+
+pollAnswer.addEventListener('input', () => {
+  const poll = notes[pollFor].poll;
+  if (poll.type === 'text') {
+    // An answer with no letter or digit is marked and not saved, as the server refuses it.
+    const ok = !hasNoKey(pollAnswer.value);
+    markFree(pollAnswer, ok, t('pollAnswerNoLetters'));
+    if (ok) poll.answer = pollAnswer.value;
+  } else if (pollAnswer.value.trim() === '') {
+    markFree(pollAnswer, true, '');
+    delete poll.answer;
+  } else {
+    const n = parseNumber(pollAnswer.value);
+    markFree(pollAnswer, n !== null, t('pollAnswerRange'));
+    if (n !== null) poll.answer = n;
+  }
+  pollEdited();
+});
+
+function toleranceEdited() {
+  const poll = notes[pollFor].poll;
+  const raw = pollTolerance.value;
+  const percent = pollToleranceUnit.value === 'percent';
+  if (raw === '') {
+    // An empty box: a valueless number ("abc") is empty too, and marked.
+    const bad = pollTolerance.validity.badInput;
+    markFree(pollTolerance, !bad, t('pollToleranceRange'));
+    if (!bad) delete poll.tolerance;
+  } else {
+    const n = Number(raw);
+    const ok = Number.isFinite(n) && n >= 0 && n <= (percent ? 100 : 1e15);
+    markFree(pollTolerance, ok, t('pollToleranceRange'));
+    if (ok) poll.tolerance = percent ? `${n}%` : n;
+  }
+  pollEdited();
+}
+pollTolerance.addEventListener('input', toleranceEdited);
+pollToleranceUnit.addEventListener('change', toleranceEdited);
+
+function buildAccept(focus = null) {
+  const poll = notes[pollFor].poll;
+  pollAccept.replaceChildren(...poll.accept.map((text, i) => {
+    const label = t('pollAcceptN', { n: i + 1 });
+    const input = el('input', { type: 'text', value: text, maxLength: ANSWER_MAX, autocomplete: 'off', 'aria-label': label });
+    input.addEventListener('input', () => {
+      poll.accept[i] = input.value;
+      pollEdited();
+    });
+    // Enter goes on to the next one, adding one at the end.
+    input.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      if (i === poll.accept.length - 1) addAccept();
+      else pollAccept.querySelectorAll('input')[i + 1]?.focus();
+    });
+    const remove = el('button.small.icon-btn.e-poll-remove-option', {
+      type: 'button', title: t('pollAcceptRemove', { n: i + 1 }), 'aria-label': t('pollAcceptRemove', { n: i + 1 }),
+      onclick: () => {
+        poll.accept.splice(i, 1);
+        buildAccept(Math.min(i, poll.accept.length - 1));
+        pollEdited();
+      },
+    }, '×');
+    return el('li.e-poll-option', {}, input, remove);
+  }));
+  if (focus !== null) (pollAccept.querySelectorAll('input')[focus] ?? pollAcceptAdd).focus();
+}
+
+function addAccept() {
+  const poll = notes[pollFor]?.poll;
+  if (!poll || poll.type !== 'text' || poll.accept.length >= ACCEPT_MAX) return;
+  poll.accept.push('');
+  buildAccept(poll.accept.length - 1);
+  pollEdited();
+}
 for (const radio of [kindSingle, kindMultiple]) {
   radio.addEventListener('change', () => {
     notes[pollFor].poll.multiple = kindMultiple.checked;

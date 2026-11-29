@@ -158,6 +158,13 @@ test('a countdown takes answers 1 s late, closes with the results secret, and ne
   assert.equal(pointsFor({ choice: [1], at: 99_999 }, { correct: [1], multiple: false, options: 3, points: 1000, T: 20_000 }, { speed: 50 }).t, 20_000);
 });
 
+test('a known correctness replaces the one of the choice: number and text answers score 1 or 0 (D9 of 0012)', () => {
+  const run = { correct: [], multiple: false, options: 0, points: 1000, T: 20_000 };
+  assert.deepEqual(pointsFor({ choice: { value: 'x', key: 'x' }, at: 10_000, c: 1 }, run, { speed: 50 }), { points: 750, c: 1, t: 10_000, T: 20_000 });
+  assert.equal(pointsFor({ choice: { value: 'x', key: 'x' }, at: 0, c: 0 }, run, { speed: 50 }).points, 0);
+  assert.equal(pointsFor({ choice: [1], at: 0, c: 0 }, { ...run, correct: [1], options: 3 }, { speed: 50 }).points, 0, 'c wins over the choice');
+});
+
 test('a poll counts once closed with its results shown; opinion polls and excluded ones never do', () => {
   const { polls, at, vote, totals } = fakePolls();
   polls.show('s', ONE);

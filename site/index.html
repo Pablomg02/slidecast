@@ -397,7 +397,12 @@ addEventListener('click', (e) => {
   "poll": {"question": "…", "options": ["…", "…"], "multiple": false, "correct": [0]}
   (2 to 10 short plain-text answers; "multiple": true allows several;
   "correct" lists the right answers by position from 0, or leave it out for
-  an opinion poll).</pre>
+  an opinion poll). For an answer the audience types instead:
+  "poll": {"question": "…", "type": "number", "answer": 42, "tolerance": "5%"}
+  ("tolerance" absolute like 2, or a percentage like "5%") or
+  "poll": {"question": "…", "type": "text", "answer": "…", "accept": ["…"]}
+  (only letters and digits count: capitals, spaces, accents, punctuation and
+  symbols are ignored).</pre>
             </div>
             <button type="button" class="prompt-toggle" aria-expanded="false" aria-controls="prompt-text">Read the full prompt</button>
           </div>

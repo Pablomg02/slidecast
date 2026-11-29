@@ -228,12 +228,12 @@ test('the presenter shows a poll; participants answer; presenters and displays s
   p.send({ t: 'poll', action: 'show', slide: 'quiz' });
   const shown = await p.next(isPolls((m) => m.shown === 'quiz'));
   assert.deepEqual(runOf(shown, 'quiz'), {
-    slide: 'quiz', id: runOf(shown, 'quiz').id, question: QUIZ.question, options: QUIZ.options, multiple: false, correct: [], open: true, revealed: false, counts: [0, 0, 0], voters: 0, grades: null,
+    slide: 'quiz', id: runOf(shown, 'quiz').id, type: 'choice', question: QUIZ.question, options: QUIZ.options, multiple: false, correct: [], open: true, revealed: false, counts: [0, 0, 0], voters: 0, grades: null,
     contest: null, left: null, timeUp: false, scored: false,
   });
   await proj.next(isPolls((m) => m.shown === 'quiz'));
   const { poll } = await v1.next(isPoll((m) => m.poll));
-  assert.deepEqual(poll, { id: poll.id, question: QUIZ.question, options: QUIZ.options, multiple: false, open: true, revealed: false, contest: null, left: null, results: null });
+  assert.deepEqual(poll, { id: poll.id, type: 'choice', question: QUIZ.question, options: QUIZ.options, multiple: false, open: true, revealed: false, contest: null, left: null, results: null });
 
   v1.send({ t: 'vote', id: poll.id, choice: [1] });
   assert.deepEqual((await v1.next(isPoll((m) => m.mine))).mine, [1]);
@@ -245,7 +245,7 @@ test('the presenter shows a poll; participants answer; presenters and displays s
   assert.deepEqual(runOf(counted, 'quiz').counts, [0, 1, 1]);
   // Anonymous: nothing in the presenters' message says who answered what.
   assert.equal(JSON.stringify(counted).includes('"mine"'), false);
-  assert.deepEqual(Object.keys(runOf(counted, 'quiz')).sort(), ['contest', 'correct', 'counts', 'grades', 'id', 'left', 'multiple', 'open', 'options', 'question', 'revealed', 'scored', 'slide', 'timeUp', 'voters']);
+  assert.deepEqual(Object.keys(runOf(counted, 'quiz')).sort(), ['contest', 'correct', 'counts', 'grades', 'id', 'left', 'multiple', 'open', 'options', 'question', 'revealed', 'scored', 'slide', 'timeUp', 'type', 'voters']);
   // The projector learns how many answered, never what, until the results go public.
   const onScreen = await proj.next(isPolls((m) => runOf(m, 'quiz')?.voters === 2));
   assert.deepEqual(onScreen.runs.map((r) => [r.slide, r.counts, r.correct, r.grades]), [['quiz', null, [], null]]);
@@ -717,4 +717,181 @@ test('an answered run with a new text keeps its right answers until Reset', () =
   polls.hide();
   polls.show('quiz', { ...QUIZ, multiple: false, correct: [1] });
   assert.deepEqual(polls.shown.correct, [1], 'shown again: the key of deck.json');
+});
+
+// ---- number and text answers (0012) ----------------------------------------------
+
+const TEXTQ = { question: 'Largest planet?', type: 'text', answer: 'Júpiter', accept: ['Jove'] };
+const NUMQ = { question: 'Earth diameter in km?', type: 'number', answer: 12742, tolerance: '5%' };
+
+test('number and text polls are cleaned: fields of other kinds dropped, bad ones refused', () => {
+  assert.deepEqual(cleanPoll({ question: ' Largest? ', type: 'text', answer: ' Júpiter ', accept: [' Jove ', '', '??'], options: ['a', 'b'], multiple: true, correct: [0], tolerance: 5 }),
+    { poll: { question: 'Largest?', type: 'text', answer: 'Júpiter', accept: ['Jove'] } });
+  assert.deepEqual(cleanPoll({ question: 'Km?', type: 'number', answer: 12742, tolerance: '5,0 %', accept: ['x'], options: ['a'] }),
+    { poll: { question: 'Km?', type: 'number', answer: 12742, tolerance: '5%' } });
+  assert.deepEqual(cleanPoll({ question: 'Km?', type: 'number', answer: 3, tolerance: 0 }).poll, { question: 'Km?', type: 'number', answer: 3 }, 'zero margin: exact');
+  assert.deepEqual(cleanPoll({ question: 'Open?', type: 'text', answer: '  ', accept: ['x'] }).poll, { question: 'Open?', type: 'text' }, 'empty answer: open question');
+  assert.deepEqual(cleanPoll({ question: 'Open?', type: 'number', answer: null, tolerance: 5 }).poll, { question: 'Open?', type: 'number' });
+  assert.deepEqual(cleanPoll({ question: 'Open?', type: 'text', accept: [] }).poll, { question: 'Open?', type: 'text' });
+  assert.deepEqual(cleanPoll({ question: 'Q', type: 'choice', options: ['a', 'b'] }).poll, { question: 'Q', options: ['a', 'b'], multiple: false }, 'choice is the default, never written');
+  assert.deepEqual(cleanPoll({ question: ' ', type: 'text' }), { poll: null });
+  assert.deepEqual(cleanPoll({ ...TEXTQ, points: 500, time: null, contest: false }).poll, { ...TEXTQ, points: 500, time: null, contest: false });
+  const errors = [
+    [{ question: 'Q', type: 'essay' }, 'invalid poll type'],
+    [{ question: 'Q', type: 'number', answer: '12' }, 'invalid poll answer'],
+    [{ question: 'Q', type: 'number', answer: Infinity }, 'invalid poll answer'],
+    [{ question: 'Q', type: 'number', answer: 1e16 }, 'invalid poll answer'],
+    [{ question: 'Q', type: 'text', answer: 5 }, 'invalid poll answer'],
+    [{ question: 'Q', type: 'text', answer: '?!' }, 'invalid poll answer'],
+    [{ question: 'Q', type: 'number', answer: 1, tolerance: '150%' }, 'invalid poll tolerance'],
+    [{ question: 'Q', type: 'number', answer: 1, tolerance: -1 }, 'invalid poll tolerance'],
+    [{ question: 'Q', type: 'text', answer: 'a', accept: 'b' }, 'invalid poll accepted answers'],
+    [{ question: 'Q', type: 'text', answer: 'a', accept: [1] }, 'invalid poll accepted answers'],
+    [{ question: 'Q', type: 'text', answer: 'a', accept: Array.from({ length: 21 }, (_, i) => `x${i}`) }, 'too many accepted answers'],
+  ];
+  for (const [raw, error] of errors) {
+    assert.deepEqual(cleanPoll(raw), { error }, JSON.stringify(raw));
+    assert.deepEqual(cleanPoll(raw, { strict: true }), { error }, `strict ${JSON.stringify(raw)}`);
+  }
+});
+
+test('a number or text poll can be launched with only its question', () => {
+  assert.deepEqual(pollOf({ poll: TEXTQ }), TEXTQ);
+  assert.deepEqual(pollOf({ poll: { question: 'Open?', type: 'number' } }), { question: 'Open?', type: 'number' });
+  assert.equal(pollOf({ poll: { question: '', type: 'text', answer: 'x' } }), null);
+  assert.equal(pollOf({ poll: { question: 'Q', type: 'number', answer: 'x' } }), null);
+});
+
+test('the notes API switches a slide\'s poll between options and a typed answer', async (t) => {
+  const { app, dirs } = await setup(t);
+  const put = (poll) => app.inject({ method: 'PUT', url: '/api/admin/decks/talk/slides/quiz', headers: LOCAL, payload: { notes: 'n', steps: {}, poll } });
+  const path = join(dirs.dataDir, 'talk', 'deck.json');
+  const meta = JSON.parse(await readFile(path, 'utf8'));
+  meta.slides.quiz.poll = { ...QUIZ, correct: [1], x: 'kept' };
+  await writeFile(path, JSON.stringify(meta));
+  const onDisk = async () => JSON.parse(await readFile(path, 'utf8')).slides.quiz.poll;
+
+  assert.equal((await put(TEXTQ)).statusCode, 200);
+  assert.deepEqual(await onDisk(), { question: TEXTQ.question, type: 'text', answer: 'Júpiter', accept: ['Jove'], x: 'kept' });
+  assert.equal((await put({ question: TEXTQ.question, type: 'text' })).statusCode, 200);
+  assert.deepEqual(await onDisk(), { question: TEXTQ.question, type: 'text', x: 'kept' }, 'answer removed: an open question');
+  assert.equal((await put(NUMQ)).statusCode, 200);
+  assert.deepEqual(await onDisk(), { ...NUMQ, x: 'kept' });
+  assert.equal((await put({ ...QUIZ, correct: [0] })).statusCode, 200);
+  assert.deepEqual(await onDisk(), { ...QUIZ, multiple: false, correct: [0], x: 'kept' }, 'back to options: no type, answer or margin');
+  assert.equal((await put({ ...NUMQ, tolerance: 'lots' })).statusCode, 400);
+});
+
+test('a text poll: answers grouped for presenters only; the answer goes public once closed with the results', async (t) => {
+  const slides = { slidecast: 1, slides: { name: { poll: TEXTQ } } };
+  const { presenter, display, viewer } = await setup(t, { slides });
+  const p = await presenter();
+  const proj = display();
+  await proj.next(isPolls());
+  const vs = [viewer(), viewer(), viewer(), viewer()];
+  for (const v of vs) await v.next(isPoll());
+  p.send({ t: 'poll', action: 'show', slide: 'name' });
+  const shown = runOf(await p.next(isPolls((m) => m.shown === 'name')), 'name');
+  assert.equal(shown.type, 'text');
+  assert.deepEqual(shown.solution, { answer: 'Júpiter', accept: ['Jove'] }, 'presenters know the answer from the start');
+  assert.deepEqual([shown.answers, shown.others, shown.grades, shown.options, shown.counts], [[], 0, { right: 0, partial: 0, wrong: 0 }, [], []]);
+  assert.equal('median' in shown, false, 'no median for text');
+
+  const typed = ['jupiter ', 'JOVE', 'Marte', 'júpiter'];
+  for (const [i, v] of vs.entries()) {
+    const { poll } = await v.next(isPoll((m) => m.poll));
+    assert.equal(poll.type, 'text');
+    assert.equal(JSON.stringify(poll).includes('Júpiter'), false, 'nothing about the answer while open');
+    v.send({ t: 'vote', id: poll.id, answer: typed[i] });
+    const ack = await v.next(isPoll((m) => m.ack));
+    assert.equal(ack.mine, typed[i].trim(), 'its own answer back, cleaned');
+  }
+  const counted = runOf(await p.next(isPolls((m) => runOf(m, 'name')?.voters === 4)), 'name');
+  assert.deepEqual(counted.answers, [
+    { label: 'jupiter', count: 2, right: true },
+    { label: 'JOVE', count: 1, right: true },
+    { label: 'Marte', count: 1, right: false },
+  ]);
+  assert.deepEqual(counted.grades, { right: 3, partial: 0, wrong: 1 });
+  const onScreen = runOf(await proj.next(isPolls((m) => runOf(m, 'name')?.voters === 4)), 'name');
+  assert.equal(onScreen.solution, null);
+  assert.equal('answers' in onScreen, false, 'the projector never gets what people typed');
+  assert.equal(JSON.stringify(proj.messages).includes('Marte'), false);
+
+  p.send({ t: 'poll', action: 'close', slide: 'name', results: true });
+  const grades = { right: 3, partial: 0, wrong: 1 };
+  for (const [v, grade] of [[vs[0], 'right'], [vs[1], 'right'], [vs[2], 'wrong']]) {
+    const closed = await v.next(isPoll((m) => m.poll && !m.poll.open && m.poll.results));
+    assert.deepEqual(closed.poll.results, { counts: [], voters: 4, correct: [], grades, grade, solution: { answer: 'Júpiter' } });
+  }
+  const solved = runOf(await proj.next(isPolls((m) => runOf(m, 'name')?.open === false)), 'name');
+  assert.deepEqual([solved.solution, solved.grades, solved.counts], [{ answer: 'Júpiter' }, grades, null]);
+  assert.equal(JSON.stringify(proj.messages).includes('Marte'), false);
+});
+
+test('a number poll: right within the margin, a median for presenters, odd answers refused', async (t) => {
+  const slides = { slidecast: 1, slides: { km: { poll: { question: 'How many?', type: 'number', answer: 100, tolerance: '5%' } } } };
+  const { app, presenter, viewer } = await setup(t, { slides });
+  const p = await presenter();
+  const vs = [viewer(), viewer(), viewer()];
+  for (const v of vs) await v.next(isPoll());
+  p.send({ t: 'poll', action: 'show', slide: 'km' });
+  let poll;
+  for (const [i, v] of vs.entries()) {
+    ({ poll } = await v.next(isPoll((m) => m.poll)));
+    v.send({ t: 'vote', id: poll.id, answer: [95, 106, 100][i] });
+    await v.next(isPoll((m) => m.ack));
+  }
+  const counted = runOf(await p.next(isPolls((m) => runOf(m, 'km')?.voters === 3)), 'km');
+  assert.deepEqual(counted.grades, { right: 2, partial: 0, wrong: 1 });
+  assert.equal(counted.median, 100);
+  assert.deepEqual(counted.answers.map((a) => [a.label, a.right]), [[95, true], [106, false], [100, true]]);
+
+  const late = viewer();
+  await late.next(isPoll((m) => m.poll));
+  for (const bad of [{ answer: 'abc' }, { answer: [1] }, { choice: [0] }, { answer: 1e16 }]) {
+    late.send({ t: 'vote', id: poll.id, ...bad });
+    await late.next(isError('bad-message'));
+  }
+
+  // A margin fixed in the editor regrades the answered run.
+  const put = (poll_) => app.inject({ method: 'PUT', url: '/api/admin/decks/talk/slides/km', headers: LOCAL, payload: { notes: '', steps: {}, poll: poll_ } });
+  assert.equal((await put({ question: 'How many?', type: 'number', answer: 100, tolerance: 6 })).statusCode, 200);
+  const regraded = runOf(await p.next(isPolls((m) => runOf(m, 'km')?.grades?.right === 3)), 'km');
+  assert.equal(regraded.id, poll.id, 'the same run, answers kept');
+  assert.deepEqual(regraded.solution, { answer: 100, tolerance: 6 });
+});
+
+test('an open text question has no verdict; changing an answer moves it between groups', () => {
+  const polls = createPolls();
+  polls.show('open', { question: 'Why?', type: 'text' });
+  const id = polls.shown.id;
+  assert.equal(polls.vote('p1', id, 'Fun'), null);
+  assert.equal(polls.vote('p2', id, 'fun!'), null);
+  assert.equal(polls.vote('p2', id, 'Work'), null);
+  assert.equal(polls.vote('p3', id, '¿?'), 'bad-message');
+  assert.equal(polls.vote('p3', id, [0]), 'bad-message');
+  const run = polls.forPresenters().runs[0];
+  assert.deepEqual([run.solution, run.grades], [null, null]);
+  assert.deepEqual(run.answers, [{ label: 'Fun', count: 1, right: null }, { label: 'Work', count: 1, right: null }]);
+  polls.forget('p1');
+  assert.deepEqual(polls.forPresenters().runs[0].answers, [{ label: 'Work', count: 1, right: null }]);
+  polls.setOpen('open', false, true);
+  const mine = polls.forParticipant('p2');
+  assert.equal(mine.mine, 'Work');
+  assert.deepEqual(mine.poll.results, { counts: [], voters: 1 }, 'an open question: no right answer to show');
+  assert.equal(polls.forDisplays().runs[0].solution, null);
+});
+
+test('at most 100 groups go to presenters; the rest are counted apart', () => {
+  const polls = createPolls();
+  polls.show('open', { question: 'A number?', type: 'number' });
+  const id = polls.shown.id;
+  for (let i = 0; i < 105; i++) polls.vote(`p${i}`, id, i);
+  polls.vote('again', id, 7);
+  const run = polls.forPresenters().runs[0];
+  assert.equal(run.answers.length, 100);
+  assert.deepEqual(run.answers[0], { label: 7, count: 2, right: null });
+  assert.equal(run.others, 5);
+  assert.equal(run.median, 51.5);
 });

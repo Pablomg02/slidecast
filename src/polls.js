@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { cleanLine } from './rooms.js';
 import { performance } from 'node:perf_hooks';
 import { cleanPollContest, CONTEST_DEFAULTS, correctness, pointsFor } from './contest.js';
+import { ANSWER_LIMITS, ANSWER_TYPES, cleanBallot, cleanTolerance, rightAnswer, textKey } from './answers.js';
 
 // Polls (0006). The text of a poll lives in deck.json, next to the slide's
 // notes (D1); what happens to it in a room (a "run": the text it was shown
@@ -20,9 +21,16 @@ export const GRACE_MS = 1000;
 // poll has no right answers (an opinion poll). Its contest fields (0009, D3)
 // are kept when valid; an invalid one is an error when `strict` (the API),
 // and is dropped otherwise (deck.json as found on disk).
+//
+// Number and text polls (0012) have a `type` and, instead of options, an
+// optional `answer` with its `tolerance` (number) or `accept` list (text).
+// A choice poll is written without `type`.
 export function cleanPoll(raw, { strict = false } = {}) {
   if (raw === null || raw === undefined) return { poll: null };
   if (typeof raw !== 'object' || Array.isArray(raw)) return { error: 'poll must be an object' };
+  const type = raw.type ?? 'choice';
+  if (type !== 'choice' && !ANSWER_TYPES.includes(type)) return { error: 'invalid poll type' };
+  if (type !== 'choice') return cleanFreePoll(raw, type, strict);
   const { question = '', options = [], multiple = false, correct = [] } = raw;
   if (typeof question !== 'string' || question.length > 2000) return { error: 'invalid poll question' };
   if (!Array.isArray(options) || options.length > 50) return { error: 'invalid poll answers' };
@@ -50,6 +58,51 @@ export function cleanPoll(raw, { strict = false } = {}) {
   return { poll };
 }
 
+// A number or text poll (0012): its question, and its answer when it has one
+// (D1, D2, D10, D11). Fields of other kinds are dropped.
+function cleanFreePoll(raw, type, strict) {
+  const { question = '' } = raw;
+  if (typeof question !== 'string' || question.length > 2000) return { error: 'invalid poll question' };
+  const q = cleanLine(question, POLL_LIMITS.question);
+  const solution = cleanSolution(raw, type);
+  if (solution.error) return solution;
+  if (!q && !Object.hasOwn(solution.fields, 'answer')) return { poll: null };
+  const extra = cleanPollContest(raw, { strict });
+  if (extra.error) return { error: extra.error };
+  return { poll: { question: q, type, ...solution.fields, ...extra.fields } };
+}
+
+// The right answer of a number or text poll: {fields} with `answer` and its
+// `tolerance` or `accept`, all absent for an open question; or {error}.
+function cleanSolution(raw, type) {
+  const { answer } = raw;
+  if (answer === undefined || answer === null) return { fields: {} };
+  if (type === 'number') {
+    if (typeof answer !== 'number' || !Number.isFinite(answer) || Math.abs(answer) > ANSWER_LIMITS.number) {
+      return { error: 'invalid poll answer' };
+    }
+    const tolerance = cleanTolerance(raw.tolerance);
+    if (tolerance.error) return tolerance;
+    const fields = { answer: answer === 0 ? 0 : answer };
+    if (tolerance.value !== null) fields.tolerance = tolerance.value;
+    return { fields };
+  }
+  if (typeof answer !== 'string' || answer.length > 1000) return { error: 'invalid poll answer' };
+  const text = cleanLine(answer, ANSWER_LIMITS.text);
+  if (!text) return { fields: {} };
+  if (!textKey(text)) return { error: 'invalid poll answer' };
+  const fields = { answer: text };
+  const { accept } = raw;
+  if (accept === undefined || accept === null) return { fields };
+  if (!Array.isArray(accept) || accept.length > 50 || !accept.every((a) => typeof a === 'string' && a.length <= 1000)) {
+    return { error: 'invalid poll accepted answers' };
+  }
+  const others = accept.map((a) => cleanLine(a, ANSWER_LIMITS.text)).filter((a) => textKey(a));
+  if (others.length > ANSWER_LIMITS.accept) return { error: 'too many accepted answers' };
+  if (others.length) fields.accept = others;
+  return { fields };
+}
+
 // How a participant's answer fares against the right ones (0007): null when
 // the poll has none or there is no answer. One answer: right if it is one of
 // them. Several: right with exactly them, partial with only right ones but
@@ -63,14 +116,47 @@ export function gradeOf(choice, correct, multiple) {
 }
 
 // The poll of a slide entry of deck.json when it can be launched: a question
-// and at least two answers. Anything else (absent, half written, invalid) is null.
+// and at least two answers, or a question only for a number or text poll
+// (0012). Anything else (absent, half written, invalid) is null.
 export function pollOf(entry) {
   const { poll } = cleanPoll(entry && typeof entry === 'object' ? entry.poll : null);
-  return poll && poll.question && poll.options.length >= 2 ? poll : null;
+  return poll && poll.question && (poll.type || poll.options.length >= 2) ? poll : null;
 }
 
-const sameText = (a, b) => a.question === b.question && a.multiple === b.multiple
-  && a.options.length === b.options.length && a.options.every((o, i) => o === b.options[i]);
+// The text of a poll, its type included (D16 of 0012); its right answers are not.
+const typeOf = (p) => p.type ?? 'choice';
+function sameText(a, b) {
+  const ao = a.options ?? [];
+  const bo = b.options ?? [];
+  return a.question === b.question && typeOf(a) === typeOf(b) && (a.multiple ?? false) === (b.multiple ?? false)
+    && ao.length === bo.length && ao.every((o, i) => o === bo[i]);
+}
+
+// The right answer of a number or text poll (0012), or null.
+function solutionOf(def) {
+  if (typeOf(def) === 'choice' || !Object.hasOwn(def, 'answer')) return null;
+  const out = { answer: def.answer };
+  if (Object.hasOwn(def, 'tolerance')) out.tolerance = def.tolerance;
+  if (def.accept?.length) out.accept = [...def.accept];
+  return out;
+}
+// What the screens and phones are told of it: the answer and its margin,
+// never the other accepted answers (D7 of 0012).
+function publicSolution(run) {
+  if (!run.solution) return null;
+  const { answer, tolerance } = run.solution;
+  return tolerance === undefined ? { answer } : { answer, tolerance };
+}
+
+// The middle answer of a number poll; null without answers.
+function medianOf(values) {
+  if (!values.length) return null;
+  const v = [...values].sort((a, b) => a - b);
+  const m = v.length >> 1;
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+}
+
+const MAX_GROUPS = 100;
 const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 const newId = () => randomBytes(6).toString('hex');
@@ -78,6 +164,10 @@ const newId = () => randomBytes(6).toString('hex');
 // The polls of one room: a run per slide, at most one of them shown (D3).
 // Answers are kept by participant id (`voter`), only to give each participant
 // back its own answer and let it change it; nobody else ever sees them (D6).
+//
+// A number or text poll (0012) has no options: its ballots are {value, key}
+// (what was typed, cleaned, and what is compared), graded against
+// `run.solution` whenever a view is built, so a fixed answer applies at once.
 //
 // Contest mode (0009): `contest()` gives the deck's current settings. Each
 // run has an open clock (ms answers have been open, paused while closed,
@@ -93,19 +183,27 @@ export function createPolls({ now = () => performance.now(), contest = () => CON
   function define(run, def) {
     run.id = newId();
     run.seq = ++seq;
+    run.type = typeOf(def);
     run.question = def.question;
-    run.options = [...def.options];
-    run.multiple = def.multiple;
+    run.options = [...(def.options ?? [])];
+    run.multiple = def.multiple ?? false;
     run.correct = [...(def.correct ?? [])];
+    setSolution(run, solutionOf(def));
     setContestFields(run, def);
     run.ballots = new Map();
     run.stamps = new Map(); // voter → open clock when its answer arrived
-    run.counts = def.options.map(() => 0);
+    run.counts = run.options.map(() => 0);
     run.openMs = 0;
     run.openedAt = run.open ? now() : null;
     run.limit = run.open ? limitOf(run) : null;
     run.scored = false;
     run.scoredSeq = 0;
+  }
+
+  // The right answer of a number or text run, and its test of ballot keys.
+  function setSolution(run, solution) {
+    run.solution = solution;
+    run.isRight = rightAnswer(run.type, solution);
   }
 
   // A poll's own contest fields (D3): its points and countdown, or none, and
@@ -120,8 +218,12 @@ export function createPolls({ now = () => performance.now(), contest = () => CON
     return changed;
   }
 
+  // A number or text poll (0012), and whether a run has right answers at all.
+  const free = (run) => run.type !== 'choice';
+  const hasKey = (run) => (free(run) ? run.solution !== null : run.correct.length > 0);
+
   // Would count for the contest once closed with its results shown (D4).
-  const graded = (run) => contest().on && run.correct.length > 0 && !run.excluded;
+  const graded = (run) => contest().on && hasKey(run) && !run.excluded;
   const counts = (run) => graded(run) && run.scored && !run.open;
   const pointsOf = (run) => run.points ?? contest().points;
 
@@ -162,8 +264,14 @@ export function createPolls({ now = () => performance.now(), contest = () => CON
   // text stays the same: a wrong answer key can be fixed in class (0007). So
   // do its points and whether it counts (0009).
   function rekey(run, def) {
-    const next = def.correct ?? [];
     const contestChanged = setContestFields(run, def);
+    if (free(run)) {
+      const solution = solutionOf(def);
+      if (JSON.stringify(solution) === JSON.stringify(run.solution)) return contestChanged;
+      setSolution(run, solution);
+      return true;
+    }
+    const next = def.correct ?? [];
     if (sameList(run.correct, next)) return contestChanged;
     run.correct = [...next];
     return true;
@@ -172,6 +280,10 @@ export function createPolls({ now = () => performance.now(), contest = () => CON
   // How right a ballot is: in contest mode from its correctness (D5 of 0009),
   // so the verdict always agrees with the points; otherwise as in 0007.
   function gradeIn(run, ballot) {
+    if (free(run)) {
+      if (!ballot || !run.solution) return null;
+      return run.isRight(ballot.key) ? 'right' : 'wrong';
+    }
     if (!graded(run)) return gradeOf(ballot, run.correct, run.multiple);
     if (!ballot?.length) return null;
     const c = correctness(ballot, run.correct, run.multiple, run.options.length);
@@ -180,7 +292,7 @@ export function createPolls({ now = () => performance.now(), contest = () => CON
 
   // How many got it right, partly right or wrong; null without right answers.
   function grades(run) {
-    if (!run.correct.length) return null;
+    if (!hasKey(run)) return null;
     const g = { right: 0, partial: 0, wrong: 0 };
     for (const ballot of run.ballots.values()) g[gradeIn(run, ballot)]++;
     return g;
@@ -192,7 +304,9 @@ export function createPolls({ now = () => performance.now(), contest = () => CON
     const T = run.limit ?? clock(run);
     const run_ = { correct: run.correct, multiple: run.multiple, options: run.options.length, points: pointsOf(run), T };
     if (!choice) return { points: 0, c: 0, t: null, T, answered: false };
-    return { ...pointsFor({ choice, at: run.stamps.get(voter) }, run_, contest()), answered: true };
+    // A number or text answer is right or wrong (D9 of 0012).
+    const c = free(run) ? Number(gradeIn(run, choice) === 'right') : undefined;
+    return { ...pointsFor({ choice, at: run.stamps.get(voter), c }, run_, contest()), answered: true };
   }
 
   // What every client may know of a run's contest side.
@@ -202,12 +316,33 @@ export function createPolls({ now = () => performance.now(), contest = () => CON
     return { counts: true, points: pointsOf(run), speed: contest().speed, limit: run.limit ?? limitOf(run), left: left(run) };
   }
 
+  // Presenters' view of what a number or text poll was answered (D12 of
+  // 0012): equal answers together, the most given first, then by arrival.
+  function answersOf(run) {
+    const groups = new Map();
+    for (const b of run.ballots.values()) {
+      const g = groups.get(b.key);
+      if (g) g.count++;
+      else groups.set(b.key, { label: b.value, key: b.key, count: 1 });
+    }
+    const list = [...groups.values()].sort((a, b) => b.count - a.count);
+    const out = {
+      answers: list.slice(0, MAX_GROUPS).map((g) => ({
+        label: g.label, count: g.count, right: run.solution ? run.isRight(g.key) : null,
+      })),
+      others: list.slice(MAX_GROUPS).reduce((n, g) => n + g.count, 0),
+    };
+    if (run.type === 'number') out.median = medianOf([...run.ballots.values()].map((b) => b.value));
+    return out;
+  }
+
   function publicRun(run) {
     const c = clock(run);
     const limit = run.open ? run.limit : limitOf(run);
     return {
       slide: run.slide,
       id: run.id,
+      type: run.type,
       question: run.question,
       options: run.options,
       multiple: run.multiple,
@@ -222,12 +357,13 @@ export function createPolls({ now = () => performance.now(), contest = () => CON
       // Reopening a used-up countdown is refused (D8 of 0009).
       timeUp: !run.open && graded(run) && limit !== null && c >= limit,
       scored: counts(run),
+      ...(free(run) ? { solution: run.solution, ...answersOf(run) } : {}),
     };
   }
 
   // The right answers are made public only once answers close and the
   // presenter shows the results: nobody copies them while answering.
-  const solved = (run) => run.revealed && !run.open && run.correct.length > 0;
+  const solved = (run) => run.revealed && !run.open && hasKey(run);
 
   return {
     get shown() { return shownRun(); },
@@ -357,15 +493,26 @@ export function createPolls({ now = () => performance.now(), contest = () => CON
       const run = shownRun();
       if (!run || run.id !== id) return 'poll-gone';
       if (!run.open) return 'poll-closed';
-      const n = run.options.length;
-      if (!Array.isArray(choice) || choice.length < 1 || choice.length > n) return 'bad-message';
-      if (!run.multiple && choice.length !== 1) return 'bad-message';
-      if (!choice.every((i) => Number.isInteger(i) && i >= 0 && i < n)) return 'bad-message';
-      if (new Set(choice).size !== choice.length) return 'bad-message';
+      // A number or text poll takes what was typed (0012), cleaned.
+      const typed = free(run) ? cleanBallot(run.type, choice) : null;
+      if (free(run)) {
+        if (!typed) return 'bad-message';
+      } else {
+        const n = run.options.length;
+        if (!Array.isArray(choice) || choice.length < 1 || choice.length > n) return 'bad-message';
+        if (!run.multiple && choice.length !== 1) return 'bad-message';
+        if (!choice.every((i) => Number.isInteger(i) && i >= 0 && i < n)) return 'bad-message';
+        if (new Set(choice).size !== choice.length) return 'bad-message';
+      }
       // Received while answers were closed and waiting behind "reopen": it
       // counts from the moment they opened again.
       const stamp = run.openMs + Math.max(0, at - run.openedAt);
       if (run.limit !== null && stamp >= run.limit + GRACE_MS) return 'poll-closed';
+      if (typed) {
+        run.ballots.set(voter, typed);
+        run.stamps.set(voter, stamp);
+        return null;
+      }
       const before = run.ballots.get(voter);
       if (before) for (const i of before) run.counts[i]--;
       const ballot = [...choice].sort((a, b) => a - b);
@@ -454,7 +601,7 @@ export function createPolls({ now = () => performance.now(), contest = () => CON
       for (const run of runs.values()) {
         const ballot = run.ballots.get(voter);
         if (!ballot) continue;
-        for (const i of ballot) run.counts[i]--;
+        if (!free(run)) for (const i of ballot) run.counts[i]--;
         run.ballots.delete(voter);
         run.stamps.delete(voter);
         changed = true;
@@ -485,14 +632,17 @@ export function createPolls({ now = () => performance.now(), contest = () => CON
         runs: [{
           slide: run.slide,
           id: run.id,
+          type: run.type,
           question: run.question,
           options: run.options,
           multiple: run.multiple,
           open: run.open,
           revealed: run.revealed,
           voters: run.ballots.size,
-          counts: run.revealed ? run.counts : null,
+          // A number or text poll never shows what people typed (D6 of 0012).
+          counts: run.revealed && !free(run) ? run.counts : null,
           correct: key ? run.correct : [],
+          solution: key ? publicSolution(run) : null,
           grades: key ? grades(run) : null,
           contest: contestView(run),
           left: left(run),
@@ -507,7 +657,9 @@ export function createPolls({ now = () => performance.now(), contest = () => CON
     forParticipant(voter) {
       const run = shownRun();
       if (!run) return { t: 'poll', poll: null, mine: null };
-      const mine = run.ballots.get(voter) ?? null;
+      const ballot = run.ballots.get(voter) ?? null;
+      // A number or text poll: what it typed, as the server keeps it (D18 of 0012).
+      const mine = ballot && free(run) ? ballot.value : ballot;
       const graded_ = solved(run);
       const view = contestView(run);
       if (view?.counts) {
@@ -519,6 +671,7 @@ export function createPolls({ now = () => performance.now(), contest = () => CON
         t: 'poll',
         poll: {
           id: run.id,
+          type: run.type,
           question: run.question,
           options: run.options,
           multiple: run.multiple,
@@ -529,7 +682,8 @@ export function createPolls({ now = () => performance.now(), contest = () => CON
           results: !run.revealed ? null : {
             counts: run.counts,
             voters: run.ballots.size,
-            ...(graded_ ? { correct: run.correct, grades: grades(run), grade: gradeIn(run, mine) } : {}),
+            ...(graded_ ? { correct: run.correct, grades: grades(run), grade: gradeIn(run, ballot) } : {}),
+            ...(graded_ && free(run) ? { solution: publicSolution(run) } : {}),
           },
         },
         mine,
